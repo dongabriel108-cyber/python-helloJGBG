@@ -246,7 +246,7 @@ class TestSystemPromptReglas:
         """Regla 21: no llamar repetidamente a misma herramienta."""
         from api.security import obtener_system_prompt_seguro
         prompt = obtener_system_prompt_seguro()
-        assert "REPETIDAMENTE" in prompt or "repetidamente" in prompt
+        assert "No repitas herramientas con argumentos idénticos" in prompt
 
     def test_reglas_resumidas_incluyen_fecha_fuente(self):
         """Las reglas al final también mencionan fecha/fuente/enlace."""

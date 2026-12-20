@@ -26,7 +26,7 @@ class AgentChatRequest(BaseModel):
         description="Mensaje del usuario para el agente"
     )
     session_id: str = Field(
-        default="default",
+        default="default", max_length=128,
         description="Identificador de sesión para memoria contextual"
     )
     model_config = ConfigDict(extra="ignore")
@@ -85,7 +85,9 @@ async def agent_chat(
     """
     # El session_id se deriva del usuario autenticado para
     # garantizar aislamiento entre sesiones de distintos usuarios
-    session_id = f"{usuario.user_id}::{request.session_id}"
+    import hashlib
+    import json
+    session_id = hashlib.sha256(json.dumps([usuario.user_id, request.session_id], ensure_ascii=False).encode()).hexdigest()
     # =====================================================================
     # VALIDACIÓN DE SEGURIDAD: primera capa en el endpoint
     # =====================================================================

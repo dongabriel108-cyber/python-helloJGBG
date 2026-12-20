@@ -11,7 +11,8 @@ import time
 from pathlib import Path
 
 import pytest
-import requests
+import httpx
+import shutil
 from playwright.sync_api import sync_playwright
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -42,9 +43,9 @@ def live_app():
             if proc.poll() is not None:
                 pytest.fail("Uvicorn terminó antes de estar listo")
             try:
-                if requests.get(base + "/health", timeout=0.5).ok:
+                if httpx.get(base + "/health", timeout=0.5).is_success:
                     break
-            except requests.RequestException:
+            except httpx.RequestError:
                 time.sleep(0.1)
         else:
             pytest.fail("Uvicorn no arrancó")
@@ -62,11 +63,17 @@ def launch_browser(p):
     try:
         return p.chromium.launch(headless=True)
     except Exception as exc:
-        pytest.skip(f"Chromium no disponible: {exc}")
+        try:
+            path = shutil.which("chromium")
+            if path:
+                return p.chromium.launch(headless=True, executable_path=path)
+        except Exception:
+            pass
+        pytest.skip(f"Chromium no disponible: {type(exc).__name__}")
 
 
 def test_browser_assets_public_json_and_views(live_app):
-    response = requests.get(live_app + "/app.js", timeout=5)
+    response = httpx.get(live_app + "/app.js", timeout=5)
     assert response.status_code == 200
     assert hashlib.sha256(response.content).digest() == hashlib.sha256((ROOT / "web/app.js").read_bytes()).digest()
 
@@ -131,7 +138,7 @@ def test_browser_authentication_private_apis_and_401(live_app):
         assert actual["verify"]["status"] in (200, 422, 502, 503), actual["verify"]
         assert isinstance(actual["verify"]["data"], dict)
 
-        no_auth = requests.post(live_app + "/agent/chat", json={"message":"hola"}, timeout=5)
+        no_auth = httpx.post(live_app + "/agent/chat", json={"message":"hola"}, timeout=5)
         assert no_auth.status_code == 401
         assert isinstance(no_auth.json().get("detail"), dict)
         message = page.evaluate("""async () => {

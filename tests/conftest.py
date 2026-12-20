@@ -9,6 +9,20 @@ Proporciona:
 
 from __future__ import annotations
 
+# Set configuration before application imports, to avoid touching real data
+# or reading production provider keys via dotenv.
+import os
+import tempfile
+import atexit
+_test_data = tempfile.TemporaryDirectory(prefix="observador-tests-")
+atexit.register(_test_data.cleanup)
+os.environ["OBSERVADOR_DATA_DIR"] = _test_data.name
+for _variable in ("GROQ_API_KEY", "TAVILY_API_KEY", "GNEWS_API_KEY", "GOOGLE_FACT_CHECK_API_KEY"):
+    os.environ[_variable] = ""
+os.environ["API_AUTH_ENABLED"] = "true"
+os.environ["API_AUTH_TOKENS"] = "{}"
+os.environ["ALLOWED_HOSTS"] = "testserver,localhost,127.0.0.1"
+
 import pytest
 from fastapi.testclient import TestClient
 
@@ -89,3 +103,14 @@ def client_no_auth() -> TestClient:
     app.dependency_overrides.pop(verificar_token, None)
     with TestClient(app) as c:
         yield c
+@pytest.fixture(autouse=True)
+def deterministic_public_test_dns(monkeypatch):
+    """Only mimic DNS of named public test fixtures, not arbitrary/private hosts."""
+    import socket
+    original = socket.getaddrinfo
+    fixtures = {"www.bbc.com", "www.example.com", "example.org", "example.com"}
+    def resolve(host, port, *args, **kwargs):
+        if host in fixtures:
+            return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", port or 0))]
+        return original(host, port, *args, **kwargs)
+    monkeypatch.setattr(socket, "getaddrinfo", resolve)

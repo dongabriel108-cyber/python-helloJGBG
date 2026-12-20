@@ -87,7 +87,8 @@
     const headers = { Accept: 'application/json', ...(body ? { 'Content-Type': 'application/json' } : {}) };
     // Incluir clave de API si está disponible (nunca se almacena en localStorage)
     const apiKey = readApiKey();
-    if (apiKey) headers['X-API-Key'] = apiKey;
+    if (apiKey && url.origin === location.origin) headers['X-API-Key'] = apiKey;
+    // Nunca transferir la clave a otro origen, incluso tras una redirección. 
     let res;
     try {
       res = await fetch(url, {
@@ -96,6 +97,7 @@
         body: body ? JSON.stringify(body) : undefined,
         signal: ctrl.signal,
         credentials: 'same-origin',
+        redirect: 'error',
       });
     } catch (e) {
       setConnection('offline');
@@ -193,7 +195,7 @@
     const textList = (v) => asList(v).map((x) => (typeof x === 'string' ? x : x));
     const evidence = (v) => asList(v).map((x) => typeof x === 'string' ? { contenido: x } : x);
     const all = (key) => afs.flatMap((claim) => evidence(pick(claim, key)));
-    const sources = afs.flatMap((claim) => asList(pick(claim, 'fuentes_consultadas', 'sources')).map(normSource));
+    const sources = afs.flatMap((claim) => [...asList(pick(claim, 'fuentes_consultadas', 'sources')).map(normSource), ...asList(claim.urls_consultadas).filter(safeUrl).map(url => ({title: url, url: safeUrl(url)}))]);
     return {
       id: String(pick(r, 'id', '_id') ?? uid()),
       claim: pick(r, 'texto_original', 'claim', 'text', 'texto', 'afirmacion', 'query', 'url') || '',
@@ -362,14 +364,14 @@
     if (f.category) params.topic = f.category;
     if (f.continent) params.region = f.continent;
     if (f.country) params.region = f.country;
-    if (f.q) {
-      // Usar endpoint de búsqueda cuando hay palabras clave
+    if (f.q || f.country || f.continent || f.days || f.category) {
+      // Consultar motor web cuando se solicitan filtros geográficos o temporales.
       const { data, demo } = await load(
-        () => api('/news/search', { params: { q: f.q } }),
+        () => api('/news/search', { params: { q: [f.q, f.country || f.continent, f.category].filter(Boolean).join(' ').slice(0, 100) || 'Noticias internacionales', region: f.country || f.continent, time_window: ({'1':'last_24_hours','7':'last_7_days','30':'last_month'})[f.days] || 'any' } }),
         async () => filterLocal(DEMO_NEWS, f),
       );
       const list = asList(data, 'news', 'articles', 'results', 'items', 'noticias').map(normNews);
-      return { list: demo ? list.map((n) => ({ ...n, demo: true })) : list, demo };
+      return { list: demo ? list.map((n) => ({ ...n, demo: true })) : list, demo, coverage: data?.limitaciones || [] };
     }
     const { data, demo } = await load(
       () => hasFilters
@@ -378,7 +380,7 @@
       async () => filterLocal(DEMO_NEWS, f),
     );
     const list = asList(data, 'news', 'articles', 'results', 'items', 'noticias').map(normNews);
-    return { list: demo ? list.map((n) => ({ ...n, demo: true })) : list, demo };
+    return { list: demo ? list.map((n) => ({ ...n, demo: true })) : list, demo, coverage: data?.limitaciones || [] };
   }
 
   function filtersForm(categories, f = {}, { hideCategory = false, withQuery = false } = {}) {
@@ -414,9 +416,9 @@
   async function renderNewsInto(container, f, { featuredFirst = false } = {}) {
     container.innerHTML = skeletonCards(4);
     try {
-      const { list } = await fetchNews(f);
+      const { list, coverage } = await fetchNews(f);
       if (!list.length) {
-        container.innerHTML = stateBlock('search', 'Sin resultados', 'No hay noticias que coincidan con los filtros seleccionados. Prueba a ampliar la búsqueda.');
+        container.innerHTML = stateBlock('search', 'Sin resultados', 'No se recuperaron noticias con esos filtros. Esto no demuestra que no existan. ' + (coverage || []).join(' '));
         return list;
       }
       container.innerHTML = `<div class="news-grid">${list.map((n, i) => newsCard(n, i, featuredFirst && i === 0)).join('')}</div>`;

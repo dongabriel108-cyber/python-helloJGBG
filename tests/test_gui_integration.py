@@ -198,17 +198,10 @@ class TestAuthEndpoints:
 
     def test_verify_with_auth(self, client: TestClient):
         """POST /news/verify debe funcionar con autenticación."""
-        app.dependency_overrides.clear()
+        from api.auth import verificar_token
+        app.dependency_overrides[verificar_token] = lambda: test_auth.get_usuario()
         resp = client.post("/news/verify", json={"texto": "La Tierra es plana"})
-        # Debe devolver 401 o 200 (según si requiere auth)
-        if resp.status_code == 401:
-            # Probar con token
-            resp = client.post(
-                "/news/verify",
-                json={"texto": "La Tierra es plana"},
-                headers={"X-API-Key": "tk-demo-1234"},
-            )
-            assert resp.status_code == 200
+        assert resp.status_code == 200
         data = resp.json() if resp.status_code == 200 else {}
         if data:
             assert _has_keys(data, "texto_original", "afirmaciones", "clasificacion_global")

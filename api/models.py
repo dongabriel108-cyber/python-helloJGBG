@@ -90,6 +90,7 @@ class NoticiaResponse(BaseModel):
     total: int = Field(..., description="Número total de noticias en la respuesta")
     noticias: list[Noticia] = Field(..., description="Lista de noticias")
     fuente: str = Field(default="RSS", description="Origen de los datos")
+    limitaciones: list[str] = Field(default_factory=list)
 
 
 class CategoriasResponse(BaseModel):
@@ -668,7 +669,7 @@ def obtener_herramienta_groq_buscar_web() -> dict:
                 "type": "object",
                 "properties": {
                     "consulta": {"type": "string", "minLength": 2, "maxLength": 500},
-                    "alcance": {"type": "string", "enum": ["news", "web"]},
+                    "alcance": {"type": "string", "enum": ["news", "web", "history"]},
                     "limite": {"type": "integer", "minimum": 1, "maximum": 10, "default": 5},
                     "idioma": {"type": "string", "enum": ["es", "en"], "default": "es"},
                 },

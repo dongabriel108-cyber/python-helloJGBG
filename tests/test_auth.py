@@ -77,8 +77,6 @@ class TestEndpointsPublicos:
         ("GET", "/news/live"),
         ("GET", "/news/search"),
         ("GET", "/news/categories"),
-        ("POST", "/news/verify", {"texto": "Noticia de prueba"}),
-        ("GET", "/news/verifications"),
         ("GET", "/philosophy/quote"),
         ("GET", "/philosophy/authors"),
         ("GET", "/philosophy/schools"),

@@ -133,7 +133,7 @@ async def news_live(
     except Exception as e:
         raise HTTPException(
             status_code=503,
-            detail=f"Error al obtener noticias de las fuentes: {str(e)}",
+            detail="No se pudieron obtener noticias de las fuentes.",
         )
 
     return NoticiaResponse(
@@ -202,9 +202,9 @@ async def news_search(
             time_window=time_window,
             limit=limit,
         ))
-        # Preserve legacy RSS article schema and merge verified web results.
-        noticias_rss = await buscar_noticias(query=q, limite=limit)
-        noticias_web = [{
+        # El motor decide el fallback y aplica fechas; no mezclar de nuevo
+        # noticias RSS sin filtrar que podrían desplazar resultados web.
+        noticias = [{
             "id": hashlib.sha256(item.url.encode()).hexdigest()[:16],
             "titulo": investigation.translated_titles.get(item.url, item.title),
             "fuente": item.source_name,
@@ -212,23 +212,18 @@ async def news_search(
             "resumen": investigation.translated_snippets.get(item.url, item.snippet),
             "url_original": item.url,
             "categoria": "actualidad internacional",
-        } for item in investigation.documents]
-        merged = {item.get("url_original"): item for item in noticias_rss if item.get("url_original")}
-        for item in noticias_web:
-            merged.setdefault(item["url_original"], item)
-        noticias = list(merged.values())[:limit]
+        } for item in investigation.documents][:limit]
     except Exception as e:
         raise HTTPException(
             status_code=503,
-            detail=f"Error al buscar noticias: {str(e)}",
+            detail="No se pudo completar la búsqueda de noticias.",
         )
 
     return NoticiaResponse(
         total=len(noticias),
         noticias=noticias,
-        fuente=("Tavily + RSS" if any(r.provider == "Tavily" and r.state == ProviderState.OK
-                          for r in investigation.providers)
-            else "RSS (cobertura limitada)"),
+        fuente=", ".join(f"{r.provider}: {r.state.value}" for r in investigation.providers),
+        limitaciones=investigation.limitations,
     )
 
 

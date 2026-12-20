@@ -42,3 +42,34 @@ Revisar la configuración efectiva de `SecuritySettings` y variables de entorno 
 - OWASP Top 10 for Large Language Model Applications: https://genai.owasp.org/llm-top-10/
 - OWASP Cheat Sheet Series: https://cheatsheetseries.owasp.org/
 - OWASP API Security Top 10: https://owasp.org/www-project-api-security/
+
+## Revisión de la copia ZIP — diciembre de 2026
+
+- El system prompt es generado en el servidor; el esquema de chat ignora
+  campos extra. Se mantienen lista blanca y validación del backend.
+- Los identificadores internos de sesión son hashes de la pareja propietario
+  autenticado / sesión; las verificaciones desde el agente reciben el mismo
+  propietario autenticado. Las herramientas de datos privados se habilitan
+  únicamente ante intención explícita ("mis alertas", "mis noticias guardadas").
+  En esos turnos no están habilitadas las herramientas de investigación externa.
+  El modelo Groq continúa procesando las consultas autorizadas y no debe
+  considerarse un almacenamiento privado local.
+- Las claves del navegador no se adjuntan a solicitudes de otros orígenes y
+  las redirecciones del cliente web se rechazan.
+- Descarga documental: validación DNS por salto, redirecciones limitadas al
+  mismo host, límite de 2 MB, lectura incremental, tiempo limitado.
+  PDF en subproceso Linux con límites de CPU/memoria/páginas/tiempo; no es
+  un sandbox de seguridad completo.
+- Las citas documentales requieren coincidencia textual y una segunda
+  evaluación semántica. El dominio institucional por sí solo no confirma
+  una afirmación. La evaluación por LLM sigue siendo falible.
+- El presupuesto Tavily es local a un proceso; no reemplaza cuotas globales,
+  límites de facturación o controles distribuidos.
+- Riesgos residuales: resolución DNS y conexión no están fijadas a una misma
+  IP (DNS rebinding), filtros de prompt injection heurísticos, privacidad
+  de contenido remitido a Groq, almacenamiento CSV y concurrencia. Hace
+  falta defensa de salida de red a nivel de infraestructura, revisar
+  permisos de archivos, pruebas de navegador y auditoría de despliegue.
+- Las pruebas usan directorio temporal para datos mutables. El runner
+  offline bloquea conexiones TCP externas de Python y vacía las claves.
+  No se verificaron proveedores de producción ni vulnerabilidades externas.

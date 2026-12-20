@@ -43,17 +43,11 @@ from fastapi import HTTPException
 # Constantes
 # =============================================================================
 
-RUTA_ALERTS = os.path.join(
-    os.path.dirname(os.path.dirname(os.path.dirname(__file__))),
-    "data",
-    "alerts.csv",
-)
+from api.storage import DATA_DIR
 
-RUTA_HISTORY = os.path.join(
-    os.path.dirname(os.path.dirname(os.path.dirname(__file__))),
-    "data",
-    "alerts_history.csv",
-)
+RUTA_ALERTS = str(DATA_DIR / "alerts.csv")
+
+RUTA_HISTORY = str(DATA_DIR / "alerts_history.csv")
 
 CAMPOS_ALERTS = [
     "ID",

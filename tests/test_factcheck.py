@@ -591,7 +591,7 @@ class TestVerificarNoticia:
             "api.services.factcheck._guardar_en_csv",
             MagicMock(),
         ), patch(
-            "httpx.AsyncClient.get",
+            "httpx.AsyncClient.head",
             AsyncMock(
                 return_value=MagicMock(
                     status_code=200,

@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import csv
 import json
+import asyncio
 import os
 import time
 from datetime import datetime, timezone
@@ -47,6 +48,7 @@ from api.security import (
     obtener_system_prompt_seguro,
     validar_respuesta,
     _registrar_evento_seguridad,
+    _sanitizar_csv,
 )
 
 # =============================================================================
@@ -59,11 +61,9 @@ GROQ_BASE_URL = "https://api.groq.com/openai/v1"
 
 MAX_ITERACIONES = 5
 
-RUTA_LOG = os.path.join(
-    os.path.dirname(os.path.dirname(os.path.dirname(__file__))),
-    "data",
-    "conversation_log.csv",
-)
+from api.storage import DATA_DIR
+
+RUTA_LOG = str(DATA_DIR / "conversation_log.csv")
 
 CAMPOS_LOG = [
     "timestamp",
@@ -143,23 +143,37 @@ async def _ejecutar_buscar_web(args: dict[str, Any]) -> str:
     if len(consulta) < 2:
         return json.dumps({"ok": False, "error": "Consulta inválida"}, ensure_ascii=False)
     try:
-        from api.services.research import ResearchQuery, ResearchScope, create_research_engine
-        scope = ResearchScope.NEWS if args.get("alcance", "news") == "news" else ResearchScope.WEB
-        result = await create_research_engine().investigate(ResearchQuery(
+        from api.services.research import ResearchQuery, ResearchScope, TimeWindow, create_research_engine
+        scope = {"news": ResearchScope.NEWS, "web": ResearchScope.WEB,
+                 "history": ResearchScope.HISTORY}[args.get("alcance", "news")]
+        result = await create_research_engine(enable_rss_fallback=scope == ResearchScope.NEWS).investigate(ResearchQuery(
             text=consulta, original_text=consulta, scope=scope,
             limit=max(1, min(int(args.get("limite", 5)), 10)),
-            languages=[args.get("idioma", "es"), "en"],
+            languages=list(dict.fromkeys([args.get("idioma", "es"), "es", "en"])),
+            time_window=TimeWindow.ANY,
         ))
+        retrieved = {}
+        if scope == ResearchScope.HISTORY:
+            import httpx
+            import asyncio
+            from api.services.factcheck import _recuperar_documento
+            async with httpx.AsyncClient(trust_env=False, follow_redirects=False) as client:
+                selected = result.documents[:3]
+                originals = await asyncio.gather(*[_recuperar_documento(item, client) for item in selected])
+                retrieved = {item.url: {"texto_original": text[:7000], "tipo": kind, "recuperado": bool(text)}
+                             for item, (text, kind) in zip(selected, originals)}
         return json.dumps({
             "ok": True,
             "resultados": [{"titulo": item.title, "fuente": item.source_name,
-                            "url": item.url, "fecha": item.published_at,
-                            "resumen": item.snippet, "idioma": item.language}
+                            "url": item.url, "fecha_publicacion": item.published_at.isoformat() if item.published_at else None,
+                            "fecha_acontecimiento": item.event_at.isoformat() if item.event_at else None,
+                            "resumen": item.snippet, "idioma": item.language,
+                            "documento": retrieved.get(item.url)}
                            for item in result.documents[:10]],
             "proveedores": [{"nombre": report.provider, "estado": report.state.value,
                              "usage": report.usage} for report in result.providers],
             "creditos_reportados": result.total_credits,
-            "limitaciones": result.limitations,
+            "limitaciones": result.limitations + ["Los fragmentos del buscador son pistas, no citas documentales comprobadas."],
         }, ensure_ascii=False)
     except Exception:
         return json.dumps({"ok": False, "error": "No fue posible completar la investigación"}, ensure_ascii=False)
@@ -280,7 +294,7 @@ async def _ejecutar_consultar_filosofia(args: dict[str, Any]) -> str:
         )
 
 
-async def _ejecutar_verificar_noticia(args: dict[str, Any]) -> str:
+async def _ejecutar_verificar_noticia(args: dict[str, Any], usuario_id: str | None = None) -> str:
     """
     Ejecuta la herramienta de verificación de noticias (fact-checking).
     """
@@ -290,7 +304,7 @@ async def _ejecutar_verificar_noticia(args: dict[str, Any]) -> str:
     from api.services.factcheck import verificar_noticia as verificar
 
     try:
-        resultado = await verificar(texto=texto, url=url)
+        resultado = await verificar(texto=texto, url=url, usuario_id=usuario_id)
         return resultado.model_dump_json()
     except Exception:
         return json.dumps(
@@ -387,6 +401,7 @@ def _agregar_al_historial(session_id: str, mensaje: dict) -> None:
     if session_id not in _conversation_memory:
         _conversation_memory[session_id] = []
     _conversation_memory[session_id].append(mensaje)
+    _conversation_memory[session_id] = _conversation_memory[session_id][-40:]
 
 
 def _registrar_en_log(
@@ -421,8 +436,8 @@ def _registrar_en_log(
             escritor.writerow({
                 "timestamp": datetime.now(timezone.utc).isoformat(),
                 "session_id": session_id,
-                "user_message": user_message[:500],
-                "agent_response": agent_response[:2000],
+                "user_message": _sanitizar_csv(sanitizar_resultado_herramienta(user_message)[:500]),
+                "agent_response": _sanitizar_csv(sanitizar_resultado_herramienta(agent_response)[:2000]),
                 "iterations": str(iterations),
                 "tools_used": "; ".join(tools_used),
                 "model": GROQ_MODEL,
@@ -505,7 +520,18 @@ async def groq_agent(
     )
 
     tools = _obtener_tool_definitions()
-    historial = _obtener_historial(session_id)
+    # Do not let untrusted search/document results activate private-data tools.
+    # A private-data turn cannot use external retrieval tools.
+    private_names = {"consultar_guardados", "consultar_alertas"}
+    import re
+    private_intent = bool(usuario_id and re.search(
+        r"\bmis\s+(noticias\s+guardadas|guardados|alertas|reflexiones)\b", user_message, re.I))
+    if private_intent:
+        tools = [t for t in tools if t["function"]["name"] in private_names]
+    else:
+        tools = [t for t in tools if t["function"]["name"] not in private_names]
+    permitted_turn_tools = {t["function"]["name"] for t in tools}
+    historial = [] if private_intent else _obtener_historial(session_id)
 
     # Construir mensajes
     system = obtener_system_prompt_seguro()
@@ -526,13 +552,14 @@ async def groq_agent(
     # Control de herramientas llamadas para evitar duplicados
     # Guarda (nombre_herramienta, args_json) → resultado
     _tool_call_cache: dict[str, str] = {}
+    executed_calls = 0
 
     # Agent Loop
     while iterations < MAX_ITERACIONES:
         iterations += 1
 
         try:
-            respuesta = client.chat.completions.create(
+            respuesta = await asyncio.to_thread(client.chat.completions.create,
                 model=GROQ_MODEL,
                 messages=messages,
                 tools=tools if tools else None,
@@ -568,8 +595,8 @@ async def groq_agent(
                 func_name = tool_call.function.name
                 try:
                     func_args = json.loads(tool_call.function.arguments)
-                except json.JSONDecodeError:
-                    func_args = {}
+                except (json.JSONDecodeError, TypeError):
+                    func_args = None
 
                 # =============================================================
                 # CONTROL DE LLAMADAS DUPLICADAS: si ya llamamos esta
@@ -593,6 +620,10 @@ async def groq_agent(
                 # VALIDACIÓN DE SEGURIDAD: herramienta autorizada
                 # =============================================================
                 validacion_tool = validar_herramienta(func_name, func_args)
+                if func_name not in permitted_turn_tools:
+                    validacion_tool = {"permitido": False, "motivo": "Herramienta no habilitada para este turno"}
+                if executed_calls >= 8:
+                    validacion_tool = {"permitido": False, "motivo": "Límite de herramientas por turno"}
                 if not validacion_tool["permitido"]:
                     _registrar_evento_seguridad(
                         "herramienta_no_autorizada", session_id,
@@ -612,6 +643,7 @@ async def groq_agent(
                     continue
                 # =============================================================
 
+                executed_calls += 1
                 if func_name not in tools_used:
                     tools_used.append(func_name)
 
@@ -626,6 +658,8 @@ async def groq_agent(
                                 resultado = json.dumps({"ok": False, "error": "No autorizado."}, ensure_ascii=False)
                             else:
                                 resultado = await tool_info["ejecutor"](func_args, usuario_id)
+                        elif func_name == "verificar_noticia":
+                            resultado = await tool_info["ejecutor"](func_args, usuario_id)
                         else:
                             resultado = await tool_info["ejecutor"](func_args)
                     except Exception:
@@ -702,9 +736,12 @@ async def groq_agent(
                 "sin poder procesar tu solicitud. ¿Puedes reformularla?"
             )
 
+    final_response = validar_respuesta(final_response)
+
     # Guardar en memoria de conversación
-    _agregar_al_historial(session_id, {"role": "user", "content": user_message})
-    _agregar_al_historial(session_id, {"role": "assistant", "content": final_response})
+    if not private_intent:
+        _agregar_al_historial(session_id, {"role": "user", "content": user_message})
+        _agregar_al_historial(session_id, {"role": "assistant", "content": final_response})
 
     # =========================================================================
     # VALIDAR respuesta final

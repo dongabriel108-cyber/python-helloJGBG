@@ -34,11 +34,9 @@ from fastapi import HTTPException
 # Constantes
 # =============================================================================
 
-RUTA_CSV = os.path.join(
-    os.path.dirname(os.path.dirname(os.path.dirname(__file__))),
-    "data",
-    "saved.csv",
-)
+from api.storage import DATA_DIR
+
+RUTA_CSV = str(DATA_DIR / "saved.csv")
 
 CAMPOS_CSV = [
     "ID",

@@ -502,8 +502,8 @@ class TestSystemPromptSeguro:
             "NO INVENTES",
             "neutralidad política",
             "MÁXIMO 5 ITERACIONES",
-            "NO VUELVAS A LLAMAR",
-            "LLAMA SOLO UNA VEZ",
+            "No repitas herramientas con argumentos idénticos",
+            "hasta ocho ejecuciones en total",
             "NO MODIFIQUES",
             "Responde SIEMPRE en español",
         ]

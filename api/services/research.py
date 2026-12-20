@@ -245,7 +245,7 @@ class ResearchEngine:
             completed_at=datetime.now(timezone.utc),
             coverage_complete=(bool(reports) and all(r.state == ProviderState.OK for r in reports)
                                and not any("RSS existente" in r.provider for r in reports)),
-            limitations=limitations,
+            limitations=limitations + ["La cobertura se refiere a los proveedores consultados, no a toda la información existente."],
             translated_titles=translated_titles,
             translated_snippets=translated_snippets,
             total_credits=sum(int(report.usage.get("credits", 0)) for report in reports
@@ -273,6 +273,9 @@ class RSSFallbackProvider:
                 published_at=_parse_provider_date(item.get("fecha_publicacion")),
                 retrieved_at=now,
             ) for item in matches if item.get("titulo") and item.get("url_original")]
+            geographic = [v.casefold() for v in query.regions + query.countries]
+            documents = [d for d in documents if _within_requested_window(d, query)
+                         and all(v in (d.title + " " + d.snippet).casefold() for v in geographic)]
             state = ProviderState.OK if documents else ProviderState.EMPTY
             return documents, ProviderReport(provider=self.name, state=state,
                 retrieved_count=len(documents), consulted_at=now,
@@ -553,7 +556,7 @@ class TavilyProvider:
                             published_at=_parse_provider_date(item.get("published_date")),
                             language=language,
                             retrieved_at=now,
-                            is_primary_source=official,
+                            is_primary_source=False,
                             is_official_document=official,
                         ))
             finally:
@@ -633,7 +636,7 @@ def create_research_engine(*, enable_tavily: bool = True, enable_rss_fallback: b
     """Factory opt-in: Tavily cuando hay clave, RSS como fallback explícito."""
     providers: list[ResearchProvider] = []
     tavily = TavilyProvider()
-    if enable_tavily and tavily._api_key:
+    if enable_tavily:
         providers.append(tavily)
     if enable_rss_fallback:
         providers.append(RSSFallbackProvider())

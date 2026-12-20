@@ -8,14 +8,14 @@ console error detection, and CSP verification.
 import pytest
 import time
 from playwright.sync_api import sync_playwright, Page, ConsoleMessage
-from tests.test_browser_integration import live_app
+from tests.test_browser_integration import live_app, launch_browser, TEST_TOKEN
 
 
 @pytest.fixture(scope="module")
 def browser():
     """Launch headless Chromium browser."""
     with sync_playwright() as p:
-        b = p.chromium.launch(headless=True)
+        b = launch_browser(p)
         yield b
         b.close()
 
@@ -35,6 +35,7 @@ class TestBrowserRender:
     def test_page_loads_and_no_critical_errors(self, browser, live_app):
         """The SPA should load without JS errors."""
         page = browser.new_page()
+        page.add_init_script(f"sessionStorage.setItem('observador:apikey', '{TEST_TOKEN}')")
         errors = self._collect_console_errors(page)
         page.goto(live_app, wait_until="networkidle")
         time.sleep(1)  # Let JS finish initialization
@@ -51,7 +52,7 @@ class TestBrowserRender:
         assert masthead.is_visible(), "Masthead should be visible on home page"
 
         # Filter for actual JS errors only (ignore CSS warnings)
-        js_errors = [e for e in errors if "[ERROR]" in e and "401 (Unauthorized)" not in e]
+        js_errors = [e for e in errors if "[ERROR]" in e]
         assert len(js_errors) == 0, f"JS errors found: {js_errors}"
 
         page.close()
@@ -59,6 +60,7 @@ class TestBrowserRender:
     def test_sidebar_navigation_works(self, browser, live_app):
         """Clicking nav links should change the view."""
         page = browser.new_page()
+        page.add_init_script(f"sessionStorage.setItem('observador:apikey', '{TEST_TOKEN}')")
         self._collect_console_errors(page)
         page.goto(live_app, wait_until="networkidle")
         time.sleep(0.5)
@@ -95,6 +97,7 @@ class TestBrowserRender:
         ]
 
         page = browser.new_page()
+        page.add_init_script(f"sessionStorage.setItem('observador:apikey', '{TEST_TOKEN}')")
         errors = self._collect_console_errors(page)
 
         for view_hash in views:
@@ -109,7 +112,7 @@ class TestBrowserRender:
             content = view_el.text_content()
             assert content and len(content.strip()) > 0, f"View {view_hash} should have content"
 
-        js_errors = [e for e in errors if "[ERROR]" in e and "401 (Unauthorized)" not in e]
+        js_errors = [e for e in errors if "[ERROR]" in e]
         assert len(js_errors) == 0, f"JS errors found during view navigation: {js_errors}"
 
         page.close()
@@ -117,6 +120,7 @@ class TestBrowserRender:
     def test_settings_view_has_api_key_input(self, browser, live_app):
         """Configuración view should have API Key input."""
         page = browser.new_page()
+        page.add_init_script(f"sessionStorage.setItem('observador:apikey', '{TEST_TOKEN}')")
         self._collect_console_errors(page)
         page.goto(f"{live_app}/#configuracion", wait_until="networkidle")
         time.sleep(0.5)
@@ -159,6 +163,7 @@ class TestBrowserRender:
     def test_theme_toggle_works(self, browser, live_app):
         """Theme toggle should change data-theme attribute."""
         page = browser.new_page()
+        page.add_init_script(f"sessionStorage.setItem('observador:apikey', '{TEST_TOKEN}')")
         self._collect_console_errors(page)
         page.goto(live_app, wait_until="networkidle")
         time.sleep(0.5)
@@ -177,6 +182,7 @@ class TestBrowserRender:
     def test_hashchange_navigation(self, browser, live_app):
         """Direct URL hash changes should update the view."""
         page = browser.new_page()
+        page.add_init_script(f"sessionStorage.setItem('observador:apikey', '{TEST_TOKEN}')")
         self._collect_console_errors(page)
         page.goto(live_app, wait_until="networkidle")
         time.sleep(0.5)
@@ -200,39 +206,40 @@ class TestBrowserRender:
 
     def test_api_response_format(self, browser, live_app):
         """Verify actual API responses from the running server."""
-        import requests
+        import httpx
 
         # Test public endpoint
-        resp = requests.get(f"{live_app}/news/categories")
+        resp = httpx.get(f"{live_app}/news/categories")
         assert resp.status_code == 200
         data = resp.json()
         assert "categorias" in data or "categories" in data
 
         # Test live news
-        resp = requests.get(f"{live_app}/news/live")
+        resp = httpx.get(f"{live_app}/news/live")
         assert resp.status_code == 200
         data = resp.json()
         assert "noticias" in data or "news" in data or "articles" in data
 
         # Test philosophy
-        resp = requests.get(f"{live_app}/philosophy/quote")
+        resp = httpx.get(f"{live_app}/philosophy/quote")
         assert resp.status_code == 200
         data = resp.json()
         assert "citas" in data or "total" in data
 
         # Test static files
-        resp = requests.get(f"{live_app}/app.js")
+        resp = httpx.get(f"{live_app}/app.js")
         assert resp.status_code == 200
         assert "javascript" in resp.headers.get("content-type", "").lower() or \
                "text" in resp.headers.get("content-type", "").lower()
 
-        resp = requests.get(f"{live_app}/styles.css")
+        resp = httpx.get(f"{live_app}/styles.css")
         assert resp.status_code == 200
         assert "css" in resp.headers.get("content-type", "").lower()
 
     def test_router_initialization(self, browser, live_app):
         """Test that the router initializes correctly on page load."""
         page = browser.new_page()
+        page.add_init_script(f"sessionStorage.setItem('observador:apikey', '{TEST_TOKEN}')")
         errors = self._collect_console_errors(page)
         page.goto(live_app, wait_until="networkidle")
         time.sleep(1)
