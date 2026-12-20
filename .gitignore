@@ -1,13 +1,37 @@
-# Python
+# === Python / Dependencias ===
 __pycache__/
 *.py[cod]
+*.egg-info/
+dist/
+build/
 
-# Virtual environments
+# === Entornos virtuales ===
 .venv/
 venv/
+env/
 
-# Environment variables
+# === Archivos de configuración sensibles ===
 .env
+.env.local
+.env.production
+*.key
+*.pem
+*.crt
+*.cert
 
-# OS / editor
+# === Datos y registros ===
+data/
+*.log
+*.pid
+*.sqlite3
+
+# === Sistema operativo / Editor ===
 .DS_Store
+Thumbs.db
+*.swp
+*.swo
+*~
+
+# === Seguridad: archivos generados por herramientas ===
+**/bandit_results/
+**/pip_audit_results/
