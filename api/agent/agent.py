@@ -2,13 +2,13 @@
 Agent Loop - Agente de Noticias y Pensamiento
 
 Implementa el bucle principal de razonamiento del agente de IA
-que orquesta las herramientas disponibles mediante Groq.
+que orquesta las herramientas disponibles mediante Gemini.
 
 Arquitectura:
   1. Recibir mensaje del usuario
   2. Validar mensaje con seguridad por capas (api.security)
   3. Construir contexto con historial de conversación
-  4. Enviar a Groq con definiciones de herramientas
+    4. Enviar a Gemini con definiciones de herramientas
   5. Procesar respuesta: si hay tool_calls, validar herramienta, ejecutar y continuar
   6. Máximo 5 iteraciones por turno
   7. Sanitizar resultados de herramientas externas (no confiables)
@@ -28,6 +28,7 @@ from __future__ import annotations
 import csv
 import json
 import asyncio
+import logging
 import os
 import time
 from datetime import datetime, timezone
@@ -55,11 +56,86 @@ from api.security import (
 # Configuración
 # =============================================================================
 
-GROQ_API_KEY = os.getenv("GROQ_API_KEY", "")
-GROQ_MODEL = os.getenv("GROQ_MODEL", "qwen/qwen3.8-27b")
-GROQ_BASE_URL = "https://api.groq.com/openai/v1"
+DEFAULT_GEMINI_MODEL = "gemini-3.1-flash-lite"
+# Legacy constant retained for consumers of the former Groq agent API.
+# Provider selection is intentionally Gemini-only; this is not used to route calls.
+GROQ_MODEL = DEFAULT_GEMINI_MODEL
 
 MAX_ITERACIONES = 5
+logger = logging.getLogger(__name__)
+
+
+def _registrar_fallo_proveedor(exc: Exception, *, proveedor: str, fase: str, iteracion: int) -> str:
+    """Provider-neutral safe error message; never logs provider response bodies."""
+    status = getattr(exc, "status_code", None)
+    category = _categoria_error_proveedor(exc, status)
+    logger.warning("LLM fallo proveedor=%s fase=%s iteracion=%d HTTP=%s categoria=%s tipo=%s",
+                   proveedor, fase, iteracion, status if isinstance(status, int) else None,
+                   category, type(exc).__name__)
+    if status == 429 or (isinstance(status, int) and status >= 500):
+        return "Los proveedores de IA alcanzaron un límite o no están disponibles temporalmente. Inténtalo más tarde."
+    return "No se pudo completar la solicitud con los proveedores de IA configurados."
+
+
+def _categoria_error_proveedor(exc: Exception, status: Any = None) -> str:
+    """Return a bounded safe category; do not log exception bodies or headers."""
+    code = getattr(exc, "code", None)
+    known_codes = {
+        "RESOURCE_EXHAUSTED": "quota_or_rate_limit",
+        "INVALID_ARGUMENT": "bad_request_or_protocol",
+        "FAILED_PRECONDITION": "bad_request_or_protocol",
+        "UNAUTHENTICATED": "authentication_or_permission",
+        "PERMISSION_DENIED": "authentication_or_permission",
+        "MAX_TOKENS": "response_length_limit",
+        "CONTEXT_LENGTH_EXCEEDED": "context_length_limit",
+    }
+    if isinstance(code, str) and code in known_codes:
+        return known_codes[code]
+    if status == 429:
+        return "quota_or_rate_limit"
+    if status == 400:
+        return "bad_request_or_protocol"
+    if status in (401, 403):
+        return "authentication_or_permission"
+    if status == 413:
+        return "request_too_large"
+    if isinstance(status, int) and status >= 500:
+        return "provider_unavailable"
+    return "transport_or_client_error"
+
+
+def _mensaje_asistente_herramientas(msg: Any) -> dict:
+    """Preserve recognized Gemini/OpenAI-compatible metadata without inventing fields."""
+    assistant = {
+        'role': 'assistant', 'content': msg.content,
+        'tool_calls': [
+            {'id': call.id, 'type': 'function',
+             'function': {'name': call.function.name, 'arguments': call.function.arguments}}
+            for call in msg.tool_calls
+        ],
+    }
+    for name in ("thought_signature", "extra_content"):
+        value = getattr(msg, name, None)
+        if value is not None:
+            assistant[name] = value
+    # SDK versions may expose provider extensions as a mapping; preserve only
+    # these known fields and only when supplied by the original response.
+    extra = getattr(msg, "model_extra", None)
+    if isinstance(extra, dict):
+        for name in ("thought_signature", "extra_content"):
+            if name not in assistant and extra.get(name) is not None:
+                assistant[name] = extra[name]
+    for source_call, target_call in zip(msg.tool_calls, assistant["tool_calls"]):
+        for name in ("thought_signature", "extra_content"):
+            value = getattr(source_call, name, None)
+            if value is not None:
+                target_call[name] = value
+        call_extra = getattr(source_call, "model_extra", None)
+        if isinstance(call_extra, dict):
+            for name in ("thought_signature", "extra_content"):
+                if name not in target_call and call_extra.get(name) is not None:
+                    target_call[name] = call_extra[name]
+    return assistant
 
 from api.storage import DATA_DIR
 
@@ -152,6 +228,12 @@ async def _ejecutar_buscar_web(args: dict[str, Any]) -> str:
             languages=list(dict.fromkeys([args.get("idioma", "es"), "es", "en"])),
             time_window=TimeWindow.ANY,
         ))
+        tavily_reports = [report for report in result.providers if report.provider.lower() == "tavily"]
+        for report in tavily_reports:
+            logger.info("research provider=Tavily state=%s documents=%d",
+                        report.state.value, int(report.retrieved_count or 0))
+        if not tavily_reports:
+            logger.info("research provider=Tavily state=not_reported documents=0")
         retrieved = {}
         if scope == ResearchScope.HISTORY:
             import httpx
@@ -160,22 +242,30 @@ async def _ejecutar_buscar_web(args: dict[str, Any]) -> str:
             async with httpx.AsyncClient(trust_env=False, follow_redirects=False) as client:
                 selected = result.documents[:3]
                 originals = await asyncio.gather(*[_recuperar_documento(item, client) for item in selected])
-                retrieved = {item.url: {"texto_original": text[:7000], "tipo": kind, "recuperado": bool(text)}
+                retrieved = {item.url: {"texto_original": text[:2200], "tipo": kind, "recuperado": bool(text)}
                              for item, (text, kind) in zip(selected, originals)}
-        return json.dumps({
+        payload = {
             "ok": True,
+            "resultados_count": len(result.documents[:5]),
             "resultados": [{"titulo": item.title, "fuente": item.source_name,
                             "url": item.url, "fecha_publicacion": item.published_at.isoformat() if item.published_at else None,
                             "fecha_acontecimiento": item.event_at.isoformat() if item.event_at else None,
-                            "resumen": item.snippet, "idioma": item.language,
+                            "resumen": item.snippet[:1000], "idioma": item.language,
                             "documento": retrieved.get(item.url)}
-                           for item in result.documents[:10]],
+                           for item in result.documents[:5]],
             "proveedores": [{"nombre": report.provider, "estado": report.state.value,
                              "usage": report.usage} for report in result.providers],
             "creditos_reportados": result.total_credits,
             "limitaciones": result.limitations + ["Los fragmentos del buscador son pistas, no citas documentales comprobadas."],
-        }, ensure_ascii=False)
-    except Exception:
+        }
+        logger.info("research tool completed results=%d tavily_state=%s tavily_documents=%d",
+                    payload["resultados_count"],
+                    tavily_reports[0].state.value if tavily_reports else "not_reported",
+                    int(tavily_reports[0].retrieved_count or 0) if tavily_reports else 0)
+        return json.dumps(payload, ensure_ascii=False)
+    except Exception as exc:
+        logger.warning("research tool failed fase=buscar_web tipo=%s categoria=%s",
+                       type(exc).__name__, _categoria_error_proveedor(exc))
         return json.dumps({"ok": False, "error": "No fue posible completar la investigación"}, ensure_ascii=False)
 
 async def _ejecutar_consultar_noticias(args: dict[str, Any]) -> str:
@@ -410,6 +500,7 @@ def _registrar_en_log(
     agent_response: str,
     iterations: int,
     tools_used: list[str],
+    model: str = DEFAULT_GEMINI_MODEL,
 ) -> None:
     """
     Registra una interacción completa en el archivo CSV de log.
@@ -440,7 +531,7 @@ def _registrar_en_log(
                 "agent_response": _sanitizar_csv(sanitizar_resultado_herramienta(agent_response)[:2000]),
                 "iterations": str(iterations),
                 "tools_used": "; ".join(tools_used),
-                "model": GROQ_MODEL,
+                "model": model,
             })
     except (OSError, csv.Error) as e:
         # No interrumpir el flujo si falla el logging
@@ -453,7 +544,7 @@ def _registrar_en_log(
 
 def _obtener_tool_definitions() -> list[dict]:
     """
-    Obtiene las definiciones de herramientas en formato OpenAI/Groq.
+    Obtiene las definiciones de herramientas en formato OpenAI-compatible.
 
     Returns:
         list[dict]: Lista de definiciones de herramientas.
@@ -462,7 +553,7 @@ def _obtener_tool_definitions() -> list[dict]:
     return [r["definicion"] for r in registro.values()]
 
 
-async def groq_agent(
+async def gemini_agent(
     user_message: str,
     session_id: str = "default",
     usuario_id: str | None = None,
@@ -472,9 +563,9 @@ async def groq_agent(
 
     El agente:
       1. Construye el contexto con historial de la sesión
-      2. Envía el mensaje a Groq con las herramientas disponibles
-      3. Si Groq solicita ejecutar herramientas, las ejecuta y continúa
-      4. Repite hasta que Groq da una respuesta final o se alcanza MAX_ITERACIONES
+    2. Envía el mensaje a Gemini con las herramientas disponibles
+    3. Si Gemini solicita ejecutar herramientas, las ejecuta y continúa
+    4. Repite hasta que Gemini da una respuesta final o se alcanza MAX_ITERACIONES
       5. Registra la interacción en conversation_log.csv
 
     Args:
@@ -510,14 +601,16 @@ async def groq_agent(
             "iterations": 0,
             "tools_used": [],
             "session_id": session_id,
+            "model": "",
+            "provider": "",
         }
 
     # =========================================================================
 
-    client = openai.OpenAI(
-        base_url=GROQ_BASE_URL,
-        api_key=GROQ_API_KEY,
-    )
+    from api.services.llm_providers import make_gemini_client
+    active_client = make_gemini_client(openai.OpenAI)
+    active_model = os.getenv("GEMINI_MODEL", DEFAULT_GEMINI_MODEL).strip() or DEFAULT_GEMINI_MODEL
+    active_provider = "gemini"
 
     tools = _obtener_tool_definitions()
     # Do not let untrusted search/document results activate private-data tools.
@@ -539,8 +632,9 @@ async def groq_agent(
     messages: list[dict] = [{"role": "system", "content": system}]
 
     # Agregar historial reciente
-    for msg in historial:
-        messages.append(msg)
+    # Keep a rolling context budget; tool outputs are not stored in history.
+    for msg in historial[-8:]:
+        messages.append({"role": msg["role"], "content": msg["content"][:2500]})
 
     # Agregar mensaje actual del usuario
     messages.append({"role": "user", "content": user_message})
@@ -559,37 +653,24 @@ async def groq_agent(
         iterations += 1
 
         try:
-            respuesta = await asyncio.to_thread(client.chat.completions.create,
-                model=GROQ_MODEL,
+            respuesta = await asyncio.to_thread(active_client.chat.completions.create,
+                model=active_model,
                 messages=messages,
                 tools=tools if tools else None,
                 tool_choice="auto" if tools else None,
                 max_tokens=1024,
                 temperature=0.7,
             )
-        except Exception:
-            final_response = "Lo siento, no se pudo completar la solicitud."
-            # Registrar en memoria el intento fallido
-            _agregar_al_historial(session_id, {
-                "role": "user", "content": user_message
-            })
-            _agregar_al_historial(session_id, {
-                "role": "assistant", "content": final_response
-            })
-            _registrar_en_log(session_id, user_message, final_response, iterations, tools_used)
-            return {
-                "response": final_response,
-                "iterations": iterations,
-                "tools_used": tools_used,
-                "session_id": session_id,
-            }
+        except Exception as exc:
+            final_response = _registrar_fallo_proveedor(exc, proveedor="gemini", fase="agent_loop", iteracion=iterations)
+            break
 
         msg = respuesta.choices[0].message
 
-        # Si Groq quiere llamar herramientas
+        # Si Gemini solicita herramientas
         if msg.tool_calls:
-            # Agregar el mensaje de Groq (con tool_calls) al contexto
-            messages.append(msg)
+            # Agregar llamada de herramienta en el formato compatible normalizado.
+            messages.append(_mensaje_asistente_herramientas(msg))
 
             for tool_call in msg.tool_calls:
                 func_name = tool_call.function.name
@@ -689,10 +770,10 @@ async def groq_agent(
                     "content": resultado,
                 })
 
-            # Continuar el loop para que Groq procese los resultados
+            # Continuar el loop para que Gemini procese los resultados
             continue
 
-        # Si Groq da una respuesta textual final
+        # Si Gemini da una respuesta textual final
         final_response = msg.content or ""
         break
 
@@ -750,11 +831,19 @@ async def groq_agent(
     # =========================================================================
 
     # Registrar en CSV
-    _registrar_en_log(session_id, user_message, final_response, iterations, tools_used)
+    _registrar_en_log(session_id, user_message, final_response, iterations, tools_used,
+                      model=f"{active_provider}/{active_model}")
 
     return {
         "response": final_response,
         "iterations": iterations,
         "tools_used": tools_used,
+        "model": active_model,
+        "provider": active_provider,
         "session_id": session_id,
     }
+
+
+# Backward-compatible import name for integrations during the provider switch.
+# It delegates exclusively to Gemini; no Groq client is instantiated.
+groq_agent = gemini_agent

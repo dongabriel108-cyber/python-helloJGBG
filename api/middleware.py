@@ -294,7 +294,7 @@ def _generar_csp() -> str:
         "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
         "img-src 'self' data:",
         "font-src 'self' https://fonts.gstatic.com",
-        "connect-src 'self' https://api.groq.com https://*.groq.com",
+        "connect-src 'self' https://generativelanguage.googleapis.com",
         "form-action 'self'",
         "frame-ancestors 'none'",
         "base-uri 'self'",

@@ -712,6 +712,7 @@
       conversationId: pick(r, 'conversation_id', 'session_id', 'thread_id'),
       stats: {
         model: pick(r, 'model', 'modelo') || pick(usage, 'model'),
+        provider: pick(r, 'provider', 'proveedor') || (pick(r, 'model', 'modelo') || '').split('/')[0] || 'gemini',
         totalTokens: pick(usage, 'total_tokens', 'total') ?? pick(r, 'total_tokens', 'tokens'),
         promptTokens: pick(usage, 'prompt_tokens', 'input_tokens'),
         completionTokens: pick(usage, 'completion_tokens', 'output_tokens'),
@@ -826,7 +827,7 @@
     const stat = (ic, label, value, sub = '', mono = false) => `<div class="stat"><span class="stat-label">${icon(ic)}${esc(label)}</span><span class="stat-value ${mono ? 'mono' : ''}">${value}</span>${sub ? `<span class="stat-sub">${esc(sub)}</span>` : ''}</div>`;
     if (!s) return `<h3>Estadísticas</h3><p class="muted small">Las métricas de consumo aparecerán aquí cuando el backend las proporcione.</p>`;
     return `<h3>Última respuesta</h3>
-      ${stat('cpu', 'Modelo', esc(s.model || '—'), s.model ? '' : 'No proporcionado por el backend', true)}
+      ${stat('cpu', 'Modelo', esc(s.model || '—'), s.provider ? `Proveedor: ${esc(s.provider)}` : (s.model ? '' : 'No proporcionado por el backend'), true)}
       ${stat('bolt', 'Tokens', s.totalTokens != null ? esc(fmtNum(s.totalTokens)) : '—', s.promptTokens != null ? `Entrada ${fmtNum(s.promptTokens)} · Salida ${fmtNum(s.completionTokens ?? 0)}` : s.totalTokens == null ? 'No proporcionado por el backend' : '')}
       ${stat('clock', 'Tiempo de respuesta', s.serverTime != null ? `${s.serverTime.toFixed(2)} s` : s.clientTime != null ? `${s.clientTime.toFixed(2)} s` : '—', s.serverTime != null ? 'Medido por el servidor' : 'Medido en el navegador')}
       <h3 style="margin-top:8px">Conversación</h3>

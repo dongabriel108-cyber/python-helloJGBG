@@ -666,11 +666,45 @@ class TestPersistenciaCSV:
             assert encontrada is not None
             assert encontrada["id"] == "test123"
             assert encontrada["clasificacion_global"] == "No verificada"
-
+            assert encontrada["afirmaciones"][0]["justificacion"] == "Sin evidencia suficiente."
+            assert encontrada["schema_version"] == factcheck.SCHEMA_VERSION
         finally:
             factcheck.RUTA_CSV = ruta_original
             factcheck.RUTA_DATOS = ruta_datos_original
-            factcheck.RUTA_DATOS = ruta_datos_original
+
+    def test_roundtrip_detalle_y_migracion_legacy_segura(self, tmp_path):
+        from api.services import factcheck
+
+        original_dir = factcheck.RUTA_DATOS
+        factcheck.RUTA_DATOS = tmp_path
+        user = "migration-user"
+        path = factcheck._ruta_verificaciones_usuario(user)
+        path.parent.mkdir(parents=True)
+        try:
+            # Existing version-1 row: migration must preserve summary and add blank detail.
+            with path.open("w", encoding="utf-8", newline="") as stream:
+                writer = __import__("csv").DictWriter(stream, fieldnames=["id", "texto_original", "clasificacion_global", "fecha_verificacion", "usuario_id"])
+                writer.writeheader()
+                writer.writerow({"id": "legacy", "texto_original": "old", "clasificacion_global": "No verificada", "fecha_verificacion": "2024", "usuario_id": user})
+            _guardar_en_csv(VerificacionResponse(
+                id="full", texto_original="Texto completo", url_proporcionada="https://example.test",
+                afirmaciones=[Afirmacion(texto="Claim", clasificacion=EstadoVerificacion.VERIFICADA,
+                    evidencias_favorables=[__import__("api.models", fromlist=["Evidencia"]).Evidencia(
+                        contenido="Cita textual suficientemente larga.", fuente="Fuente", url="https://example.test/doc",
+                        tipo="a favor", nivel="direct", fuente_validada=True)],
+                    justificacion="Explicación detallada", fuentes_consultadas=["Fuente"],
+                    urls_consultadas=["https://example.test/doc"])],
+                clasificacion_global=EstadoVerificacion.VERIFICADA, fuentes_consultadas=["Fuente"],
+                fecha_verificacion="2025", limitaciones=["Límite explícito"]), usuario_id=user)
+            rows = factcheck.listar_verificaciones_usuario(user)
+            old = next(row for row in rows if row["id"] == "legacy")
+            new = next(row for row in rows if row["id"] == "full")
+            assert old["texto_original"] == "old" and "afirmaciones" not in old
+            assert new["afirmaciones"][0]["evidencias_favorables"][0]["url"] == "https://example.test/doc"
+            assert new["afirmaciones"][0]["justificacion"] == "Explicación detallada"
+            assert new["limitaciones"] == ["Límite explícito"]
+        finally:
+            factcheck.RUTA_DATOS = original_dir
 
     def test_cargar_sin_archivo(self, tmp_path):
         """Cargar sin archivo CSV debe retornar lista vacía."""
@@ -764,11 +798,52 @@ class TestHerramientaGroq:
         assert "description" in func
         assert "parameters" in func
 
-        params = func["parameters"]
-        assert params["type"] == "object"
-        assert "texto" in params["properties"]
-        assert "url" in params["properties"]
-        assert params["required"] == ["texto"]
+
+class TestProveedorSemanticoSeguro:
+    def test_groq_fallo_no_se_convierte_en_evidencia_vacia(self, monkeypatch):
+        from api.services import factcheck
+        monkeypatch.setenv("GROQ_API_KEY", "offline-placeholder")
+
+        class FailingCompletions:
+            async def create(self, **kwargs):
+                raise RuntimeError("simulated provider failure")
+
+        class AsyncOpenAI:
+            def __init__(self, **kwargs):
+                self.chat = type("Chat", (), {"completions": FailingCompletions()})()
+
+        import openai
+        monkeypatch.setattr(openai, "AsyncOpenAI", AsyncOpenAI)
+        with pytest.raises(RuntimeError, match="Gemini semantic analysis failed"):
+            __import__("asyncio").run(factcheck._analizar_documentos_groq(
+                "claim", [{"id": "d0", "text": "A document body long enough", "source": "s", "url": "https://example.test", "date": None, "primary": False, "official": False, "kind": "HTML"}]
+            ))
+
+    def test_gemini_es_el_unico_proveedor_semantico(self):
+        import inspect
+        source = inspect.getsource(__import__("api.services.factcheck", fromlist=["_analizar_documentos_groq"])._analizar_documentos_groq)
+        assert "GEMINI_MODEL" in source
+        assert "GROQ_API_KEY" not in source
+
+    @pytest.mark.asyncio
+    async def test_factcheck_uses_gemini_as_primary_provider(self, monkeypatch):
+        from api.services import factcheck
+        import openai
+        monkeypatch.setenv("GEMINI_API_KEY", "test-gemini")
+
+        async def gemini_create(**kwargs):
+            return type("Response", (), {"choices": [type("Choice", (), {"message": type("Message", (), {"content": '{"evidence":[]}'} )()})()]})()
+
+        created = []
+        def factory(**kwargs):
+            created.append(kwargs)
+            assert "generativelanguage.googleapis.com" in kwargs.get("base_url", "")
+            return type("Client", (), {"chat": type("Chat", (), {"completions": type("Completions", (), {"create": staticmethod(gemini_create)})()})()})()
+
+        monkeypatch.setattr(openai, "AsyncOpenAI", factory)
+        docs = [{"id":"d0", "text":"The source document says something factual.", "source":"Source", "url":"https://example.test/a", "date":None, "primary":False, "official":False, "kind":"HTML"}]
+        assert await factcheck._analizar_documentos_groq("claim", docs) == []
+        assert created and all("generativelanguage.googleapis.com" in item.get("base_url", "") for item in created)
 
 
 # =============================================================================

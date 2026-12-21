@@ -8,7 +8,10 @@ Endpoints:
 from fastapi import APIRouter, HTTPException, Depends
 from pydantic import BaseModel, ConfigDict, Field
 
-from api.agent.agent import groq_agent
+from api.agent.agent import gemini_agent
+# Historical patch target retained for downstream tests/integrations; Gemini is
+# the only function invoked by this route.
+groq_agent = gemini_agent
 from api.security import validar_mensaje
 from api.auth import verificar_token, UsuarioAutenticado
 
@@ -44,6 +47,8 @@ class AgentChatResponse(BaseModel):
         default="default",
         description="Identificador de sesión"
     )
+    model: str = Field(default="", description="Modelo que generó la respuesta")
+    provider: str = Field(default="", description="Proveedor que generó la respuesta")
 
 
 class AgentToolResponse(BaseModel):
@@ -63,7 +68,7 @@ class AgentToolResponse(BaseModel):
     response_model=AgentChatResponse,
     summary="Procesar mensaje del usuario",
     description=(
-        "Envía un mensaje al Agent Loop. El agente utiliza Groq para "
+        "Envía un mensaje al Agent Loop. El agente utiliza Gemini para "
         "razonar y orquestar las herramientas disponibles (noticias, "
         "filosofía, fact-checking, guardados y alertas) para responder "
         "de forma inteligente y contextual."
@@ -118,6 +123,8 @@ async def agent_chat(
             iterations=result["iterations"],
             tools_used=result["tools_used"],
             session_id=result["session_id"],
+            model=result.get("model", ""),
+            provider=result.get("provider", ""),
         )
     except Exception:
         raise HTTPException(
